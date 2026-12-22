@@ -37,6 +37,7 @@ struct Profile {
     void* UniquePattern(const char* hex) const;
 };
 bool Resolve(Profile& out,std::string& error,bool allowLoad=false);
+bool DeriveAppInfoAndSection(const Profile& p,uintptr_t readConfigU64,uintptr_t& getAppInfo,uintptr_t& getSection);
 bool TestProtobuf(const Profile& profile,std::string& error);
 bool ReplaceSlots(void** vtable,const std::vector<std::pair<size_t,void*>>& slots);
 }

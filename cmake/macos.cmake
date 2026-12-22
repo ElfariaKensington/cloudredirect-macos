@@ -39,6 +39,18 @@ target_link_libraries(macos_native_rpc_tests PRIVATE cloud_redirect)
 add_executable(macos_build_validation_tests tests/macos_build_validation_tests.cpp)
 target_include_directories(macos_build_validation_tests PRIVATE src/platform/macos src/common)
 target_link_libraries(macos_build_validation_tests PRIVATE cloud_redirect)
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_FOUND)
+    add_test(NAME macos_signature_regression_tests
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/scripts/macos/update_signatures.py" --check)
+    set_tests_properties(macos_signature_regression_tests PROPERTIES
+        ENVIRONMENT "ALLOW_MISSING_STEAM=1"
+        TIMEOUT 30)
+endif()
+if(EXISTS "$ENV{HOME}/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamclient.dylib" OR DEFINED ENV{STEAMCLIENT_PATH})
+    add_test(NAME macos_build_validation_tests COMMAND macos_build_validation_tests)
+    set_tests_properties(macos_build_validation_tests PROPERTIES TIMEOUT 30)
+endif()
 
 set_tests_properties(macos_core_tests pending_ops_journal_tests PROPERTIES TIMEOUT 30)
 add_executable(macos_stats_tests tests/macos_stats_tests.cpp)

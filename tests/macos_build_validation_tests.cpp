@@ -26,6 +26,10 @@ int main(){
     bool kvOk=MacProfile::ResolveKv(p,kv,error);Check(kvOk,"native KV entries validate");
     if(kvOk){error.clear();Check(MacProfile::TestKv(kv,error,true),"native KV values and tree lookups work");}
     if(!error.empty())printf("       %s\n",error.c_str());
+    uintptr_t cgAppInfo=0,cgSection=0;
+    bool cgOk=MacProfile::DeriveAppInfoAndSection(p,p.slide+p.build->readConfigU64.rva,cgAppInfo,cgSection)
+        &&(cgAppInfo-p.slide)==p.build->getAppInfo.rva&&(cgSection-p.slide)==p.build->getSection.rva;
+    Check(cgOk,"readConfigU64 call-graph fallback matches getAppInfo and getSection");
     Check(p.UniquePattern(p.build->send)!=nullptr,"BAsyncSend (stats) resolves uniquely");
     Check(p.UniquePattern(p.build->writer)!=nullptr,"last-played writer resolves uniquely");
     Check(p.UniquePattern(p.build->manifest)!=nullptr,"depot dependency builder resolves uniquely");

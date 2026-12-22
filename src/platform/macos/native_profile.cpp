@@ -121,17 +121,50 @@ static bool DeriveEngine(const Profile& p,uintptr_t getAppInfo,uintptr_t& global
     if(!data){error="engine global is not in writable data";return false;}
     global=best->global-p.slide;offset=best->offset;return true;
 }
+bool DeriveAppInfoAndSection(const Profile& p,uintptr_t readConfigU64,uintptr_t& getAppInfo,uintptr_t& getSection){
+    if(!p.Executable((const void*)readConfigU64)||!p.Executable((const void*)(readConfigU64+60)))return false;
+    uintptr_t blTargets[2]={0,0};int found=0;
+    for(int i=0;i<16&&found<2;++i){
+        const uintptr_t pc=readConfigU64+(uintptr_t)(i*4);
+        const uint32_t insn=*(const uint32_t*)pc;
+        if((insn&0xFC000000)!=0x94000000)continue;
+        int64_t imm=insn&0x3FFFFFF;if(imm&0x2000000)imm-=0x4000000;
+        const uintptr_t target=(uintptr_t)((int64_t)pc+imm*4);
+        if(!p.Executable((const void*)target))return false;
+        blTargets[found++]=target;
+    }
+    if(found<2||blTargets[0]==blTargets[1])return false;
+    getAppInfo=blTargets[0];getSection=blTargets[1];
+    return true;
+}
 static bool DeriveBuild(Profile& p,const uint8_t uuid[16],std::string& error){
     BuildInfo b{};
     snprintf(gDerivedName,sizeof(gDerivedName),"auto-%02x%02x%02x%02x",uuid[0],uuid[1],uuid[2],uuid[3]);
     b.steamBuild=gDerivedName;memcpy(b.uuid,uuid,16);
-    KvEntry* kv[]={&b.getAppInfo,&b.getSection,&b.readConfigU64,&b.kvFindKey,&b.kvGetUint64,&b.kvGetInt,&b.kvSetUint64,&b.kvSetInt,&b.kvSetString};
-    const char* names[]={"getAppInfo","getSection","readConfigU64","kvFindKey","kvGetUint64","kvGetInt","kvSetUint64","kvSetInt","kvSetString"};
+    KvEntry* kv[]={&b.readConfigU64,&b.kvFindKey,&b.kvGetUint64,&b.kvGetInt,&b.kvSetUint64,&b.kvSetInt,&b.kvSetString};
+    const char* names[]={"readConfigU64","kvFindKey","kvGetUint64","kvGetInt","kvSetUint64","kvSetInt","kvSetString"};
     void* addr;const char* chosen;
-    for(size_t i=0;i<9;++i){
+    for(size_t i=0;i<7;++i){
         if(!ResolveSig(p,names[i],addr,chosen,error))return false;
         kv[i]->rva=(uintptr_t)addr-p.slide;memcpy(kv[i]->head,addr,sizeof(kv[i]->head));
     }
+    uintptr_t derivedAppInfo=0,derivedSection=0;
+    const bool haveCallGraph=DeriveAppInfoAndSection(p,p.slide+b.readConfigU64.rva,derivedAppInfo,derivedSection);
+    auto resolveOrFallback=[&](const char* name,KvEntry& dst,uintptr_t fallback)->bool{
+        std::string sigErr;
+        if(ResolveSig(p,name,addr,chosen,sigErr)){
+            dst.rva=(uintptr_t)addr-p.slide;memcpy(dst.head,addr,sizeof(dst.head));
+            return true;
+        }
+        if(haveCallGraph&&fallback){
+            dst.rva=fallback-p.slide;memcpy(dst.head,(const void*)fallback,sizeof(dst.head));
+            LOG("[macOS] Signature miss for %s; derived 0x%llx from readConfigU64 call graph",name,(unsigned long long)dst.rva);
+            return true;
+        }
+        error=sigErr;return false;
+    };
+    if(!resolveOrFallback("getAppInfo",b.getAppInfo,derivedAppInfo))return false;
+    if(!resolveOrFallback("getSection",b.getSection,derivedSection))return false;
     const char** aob[]={&b.serialize,&b.parse,&b.send,&b.writer,&b.manifest};
     const char* aobNames[]={"serialize","parse","send","writer","manifest"};
     for(size_t i=0;i<5;++i){if(!ResolveSig(p,aobNames[i],addr,chosen,error))return false;*aob[i]=chosen;}

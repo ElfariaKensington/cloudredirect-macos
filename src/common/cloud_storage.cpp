@@ -1,4 +1,5 @@
 #include "cloud_storage.h"
+#include "cloud_provider_base.h"
 #include "app_state.h"
 #include "local_storage.h"
 #include "local_disk_provider.h"
@@ -944,6 +945,7 @@ void Init(const std::string& localRoot, std::unique_ptr<ICloudProvider> provider
 void Shutdown() {
     LOG("[CloudStorage] Shutting down...");
     g_shuttingDown.store(true, std::memory_order_seq_cst);
+    CloudProviderBase::BeginShutdown();
     {
         std::lock_guard<std::mutex> missingLock(g_missingMetadataMutex);
         g_missingMetadataPaths.clear();
@@ -1329,13 +1331,14 @@ std::vector<uint8_t> RetrieveBlob(uint32_t accountId, uint32_t appId,
             LOG("[CloudStorage] RetrieveBlob: using caller expectedShaHex for %s", filename.c_str());
         }
 
-        // Cache-first: caller supplied cloud-authoritative SHA (from FetchCloudState).
-        // If local blob matches, skip network entirely.
-        if (!expectedShaHex.empty() && expectedShaHex == shaHex) {
+        // Cache-first: shaHex is authoritative (cloud state when online, else local
+        // manifest / expectedShaHex). If the local blob's SHA-1 matches shaHex,
+        // skip the redundant cloud download entirely.
+        if (!shaHex.empty()) {
             std::vector<uint8_t> cached;
             if (TryReadCachedBlob(localPath, filename, cached) &&
-                ShaToHex(FileUtil::SHA1(cached.data(), cached.size())) == expectedShaHex) {
-                LOG("[CloudStorage] RetrieveBlob: cache hit (cloud SHA match): %s (%zu bytes)",
+                ShaToHex(FileUtil::SHA1(cached.data(), cached.size())) == shaHex) {
+                LOG("[CloudStorage] RetrieveBlob: cache hit (SHA match): %s (%zu bytes)",
                     filename.c_str(), cached.size());
                 if (found) *found = true;
                 return cached;

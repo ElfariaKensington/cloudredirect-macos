@@ -1,0 +1,84 @@
+name: macOS Auto-Update Steam Signatures
+
+on:
+  schedule:
+    - cron: "0 8 * * *"
+  workflow_dispatch:
+  push:
+    branches: [macos]
+    paths:
+      - "src/platform/macos/**"
+      - "scripts/macos/**"
+      - "tests/macos_build_validation_tests.cpp"
+      - "cmake/macos.cmake"
+  pull_request:
+    branches: [macos]
+    paths:
+      - "src/platform/macos/**"
+      - "scripts/macos/**"
+      - "tests/macos_build_validation_tests.cpp"
+      - "cmake/macos.cmake"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: macos-auto-signatures
+  cancel-in-progress: false
+
+jobs:
+  verify-and-update:
+    name: Validate & Auto-Update ARM64 Signatures
+    runs-on: macos-15
+    steps:
+      - name: Check out macOS branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.head_ref || 'macos' }}
+          submodules: recursive
+
+      - name: Fetch latest macOS steamclient.dylib and check/update signatures
+        id: sigs
+        run: |
+          chmod +x scripts/macos/update_signatures.py
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            python3 scripts/macos/update_signatures.py \
+              --fetch-latest "$RUNNER_TEMP/steam-latest" \
+              --check
+          else
+            python3 scripts/macos/update_signatures.py \
+              --fetch-latest "$RUNNER_TEMP/steam-latest" \
+              --update
+          fi
+          if git diff --quiet -- src/platform/macos/native_signatures.h; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Configure and build CloudRedirect + regression tests
+        env:
+          STEAMCLIENT_PATH: ${{ runner.temp }}/steam-latest/steamclient.dylib
+        run: |
+          cmake -B build-macos -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-macos -j"$(sysctl -n hw.ncpu)"
+
+      - name: Run regression tests against latest steamclient.dylib
+        env:
+          STEAMCLIENT_PATH: ${{ runner.temp }}/steam-latest/steamclient.dylib
+          DYLD_LIBRARY_PATH: ${{ runner.temp }}/steam-latest
+        run: |
+          ctest --test-dir build-macos --output-on-failure
+          ./build-macos/macos_build_validation_tests
+          ./build-macos/macos_native_rpc_tests
+
+      - name: Commit and push updated signatures
+        if: steps.sigs.outputs.changed == 'true' && github.event_name != 'pull_request'
+        env:
+          TZ: America/New_York
+        run: |
+          git config user.name "Elfaria"
+          git config user.email "319984589+ElfariaKensington@users.noreply.github.com"
+          git add src/platform/macos/native_signatures.h
+          git commit -m "chore(macos): auto-update ARM64 Steam signatures"
+          git push origin HEAD:macos

@@ -162,6 +162,11 @@ protected:
     HttpUtil::HttpResp ApiRequest(const char* method, const std::string& path,
                                   const std::string& body = {},
                                   const std::string& contentType = "application/json");
+public:
+    static void BeginShutdown();
+    static bool IsShuttingDown();
+    static bool SleepInterruptible(int delayMs);
+protected:
 
     // Convenience wrappers that delegate to transport
     HttpUtil::HttpResp Request(const char* method, const char* host,

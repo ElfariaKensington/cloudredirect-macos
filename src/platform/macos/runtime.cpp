@@ -5,6 +5,7 @@
 #include "cloud_intercept.h"
 #include "cloud_provider.h"
 #include "cloud_storage.h"
+#include "cloud_provider_base.h"
 #include "rpc_handlers.h"
 #include "http_server.h"
 #include <atomic>
@@ -95,6 +96,7 @@ __attribute__((destructor)) void Unload() {
     if(worker->joinable())worker->join();
     delete worker;worker=nullptr;
     NativeManifest::Shutdown();
+    CloudProviderBase::BeginShutdown();
     CloudHooks::BeginShutdown();HttpServer::Stop();
     CloudIntercept::ShutdownRpcHandlers();CloudStorage::Shutdown();Log::Shutdown();
 }

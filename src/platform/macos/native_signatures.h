@@ -3,16 +3,16 @@
 // The runtime requires every candidate that matches uniquely to point at the same address.
 #pragma once
 namespace MacProfile {
-struct SigSet { const char* name; const char* candidates[4]; };
+struct SigSet { const char* name; const char* candidates[8]; };
 static const SigSet kSignatures[] = {
     {"getAppInfo", {
         "0A 68 40 B9 5F 05 00 31 ?? ?? ?? 54 08 40 40 F9 09 11 00 91 4A 7D 40 93 0B 15 0A 8B 6D 11 40 B9 EC 03 08 AA BF 01 01 6B ?? ?? ?? 54 EC 03 09 AA ?? ?? ?? 54 4A E9 7B D3 8A 69 6A B8 5F 05 00 31 ?? ?? ?? 54 00 00 80 D2",
         "0A ?? ?? B9 5F 05 00 31 ?? ?? ?? 54 08 ?? ?? F9 09 11 00 91 4A 7D 40 93 0B 15 0A 8B 6D ?? ?? B9 EC 03 08 AA BF 01 01 6B ?? ?? ?? 54 EC 03 09 AA ?? ?? ?? 54 4A E9 7B D3 8A 69 6A B8 5F 05 00 31 ?? ?? ?? 54 00 00 80 D2 C0 03 5F D6 68 ?? ?? F9 ?? ?? ?? B4 ?? ?? ?? ?? 29 ?? ?? 91",
         "0A 28 40 B9 5F 05 00 31 ?? ?? ?? 54 08 20 40 F9 09 11 00 91 4A 7D 40 93 0B 15 0A 8B 6D 11 40 B9 EC 03 08 AA BF 01 01 6B ?? ?? ?? 54 EC 03 09 AA ?? ?? ?? 54 4A E9 7B D3 8A 69 6A B8 5F 05 00 31 ?? ?? ?? 54 00 00 80 D2",
-        nullptr}},
+        "0A 28 40 B9 5F 05 00 31 ?? ?? ?? 54 08 20 40 F9 09 11 00 91 4A 7D 40 93 0B 15 0A 8B 6D 11 40 B9 EC 03 08 AA 3F 00 0D 6B ?? ?? ?? 54 EC 03 09 AA BF 01 01 6B ?? ?? ?? 54 4A E9 7B D3 8A 69 6A B8 5F 05 00 31 ?? ?? ?? 54 00 00 80 D2"}},
     {"getSection", {
         "3F 14 00 71 ?? ?? ?? 54 3F 50 00 71 ?? ?? ?? 54 28 00 80 52 08 21 C1 1A 09 00 95 52 69 01 A0 72",
-        nullptr,
+        "28 08 00 51 1F 49 00 71 ?? ?? ?? 54 ?? ?? ?? ?? ?? ?? ?? ?? 8A 00 00 10 2B 69 68 38 4A 09 0B 8B 40 01 1F D6 00 00 80 D2 C0 03 5F D6 00 20 40 F9",
         nullptr,
         nullptr}},
     {"readConfigU64", {

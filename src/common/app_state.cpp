@@ -102,11 +102,21 @@ void WaitForPendingPublish(uint32_t accountId, uint32_t appId) {
         if (fut.valid()) {
             // Runs on BMainLoop (BeginBatch handler); a hard fut.wait() here starved the
             // frame watchdog while a prior batch's publish held its barrier. Pump the job
-            // coroutine instead, polling with wait_for(0). Degrades to a plain spin off Steam.
-            CoopYield::PumpUntil([&fut]() {
-                return fut.wait_for(std::chrono::seconds(0)) ==
-                       std::future_status::ready;
+            // coroutine instead, polling with wait_for(0). When no coroutine yield hook is
+            // installed (macOS), bound the wait so slow cloud publishes cannot trigger
+            // Steam's Unexpected Transport Error.
+            const bool canYield = CoopYield::HasYieldHook();
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+            bool ready = false;
+            CoopYield::PumpUntil([&fut, canYield, deadline, &ready]() {
+                ready = (fut.wait_for(std::chrono::seconds(0)) ==
+                         std::future_status::ready);
+                return ready || (!canYield && std::chrono::steady_clock::now() >= deadline);
             });
+            if (!ready) {
+                LOG("[AppState] WaitForPendingPublish app %u: timed out waiting without yield hook", appId);
+                return;
+            }
         }
         {
             std::lock_guard<std::mutex> lk(g_pendingPublishMtx);
@@ -525,9 +535,13 @@ StateFetchResult FetchCloudStateBounded(uint32_t accountId, uint32_t appId,
     }).detach();
 
     // Yield the coroutine while waiting: a hard wait here starves upload tasks and
-    // causes k_EResultTimeout (result 16).
+    // causes k_EResultTimeout (result 16). When no coroutine yield hook is installed
+    // (macOS), cap the blocking wait to 1500ms so a rate-limited cloud provider
+    // cannot freeze Steam's IPC thread past the UI transport timeout.
+    const int effectiveDeadlineMs = (!CoopYield::HasYieldHook() && deadlineMs > 1500)
+        ? 1500 : deadlineMs;
     auto deadline = std::chrono::steady_clock::now() +
-                    std::chrono::milliseconds(deadlineMs);
+                    std::chrono::milliseconds(effectiveDeadlineMs);
     bool ready = false;
     CoopYield::PumpUntil([&]() {
         ready = (future.wait_for(std::chrono::milliseconds(0)) ==
@@ -544,14 +558,15 @@ StateFetchResult FetchCloudStateBounded(uint32_t accountId, uint32_t appId,
         return r;
     }
     // Trip circuit after kCircuitTripThreshold consecutive timeouts.
+    const int cooldownMs = CoopYield::HasYieldHook() ? kCircuitCooldownMs : 30000;
     if (g_consecutiveTimeouts.fetch_add(1, std::memory_order_relaxed) + 1 >= kCircuitTripThreshold) {
-        g_providerSlowUntilMs.store(NowMs() + kCircuitCooldownMs, std::memory_order_relaxed);
+        g_providerSlowUntilMs.store(NowMs() + cooldownMs, std::memory_order_relaxed);
         LOG("[AppState] FetchCloudStateBounded app %u: provider exceeded %dms (%d consecutive) "
             "-- circuit open %dms, background fetch continues",
-            appId, deadlineMs, kCircuitTripThreshold, kCircuitCooldownMs);
+            appId, effectiveDeadlineMs, kCircuitTripThreshold, cooldownMs);
     } else {
         LOG("[AppState] FetchCloudStateBounded app %u: provider exceeded %dms -- serving local "
-            "this call, circuit NOT yet open, background fetch continues", appId, deadlineMs);
+            "this call, circuit NOT yet open, background fetch continues", appId, effectiveDeadlineMs);
     }
     return { StateFetchStatus::Timeout, {} };
 }
@@ -574,7 +589,12 @@ StateFetchResult FetchCloudStateForServe(uint32_t accountId, uint32_t appId) {
             }
         }
     }
-    // Miss / stale / contention -> live fetch on bg thread (unbounded; BeginBatch needs fresh CN).
+    // Miss / stale / contention -> live fetch on bg thread.
+    // When no coroutine yield hook is installed (macOS), bound the wait so a rate-limited
+    // cloud provider cannot stall Steam's IPC thread past the transport timeout.
+    if (!CoopYield::HasYieldHook()) {
+        return FetchCloudStateBounded(accountId, appId, 4000);
+    }
     auto fetchFut = std::async(std::launch::async, [accountId, appId]() {
         return FetchCloudState(accountId, appId);
     });

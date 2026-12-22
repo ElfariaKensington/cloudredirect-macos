@@ -600,9 +600,26 @@ RpcResult HandleGetChangelist(uint32_t appId, const std::vector<PB::Field>& reqB
         if (repeatCall) {
             // CN probe; on change, invalidate cache and fall through to full fetch.
             bool probeNeeded = CloudStorage::IsCloudActive() && cachedCN > 0;
-            uint64_t remoteCN = probeNeeded
-                ? (preparedState ? preparedState->state.cn
-                                 : CloudStorage::FetchCloudCN(accountId, appId)) : cachedCN;
+            uint64_t remoteCN = cachedCN;
+            if (probeNeeded) {
+                if (preparedState) {
+                    remoteCN = preparedState->state.cn;
+                } else if (!CoopYield::HasYieldHook()) {
+                    // On non-yielding platforms (macOS), never block IPC:CSteamEngine
+                    // on an unbounded synchronous CN probe; use the bounded fetch + circuit breaker.
+                    auto st = CloudStorage::FetchCloudStateBounded(accountId, appId, 2000);
+                    if (st.status == CloudStorage::StateFetchStatus::Ok) {
+                        remoteCN = st.state.cn;
+                    } else if (st.status == CloudStorage::StateFetchStatus::NotFound) {
+                        remoteCN = 0;
+                    } else {
+                        // Timeout / Error / CircuitOpen: trust cachedCN so Steam stays responsive.
+                        remoteCN = cachedCN;
+                    }
+                } else {
+                    remoteCN = CloudStorage::FetchCloudCN(accountId, appId);
+                }
+            }
             if (probeNeeded && remoteCN == 0) {
                 // Probe failed; invalidate cache and fall through to full fetch.
                 LOG("[NS-CL] GetAppFileChangelist app=%u: CN probe failed, invalidating cache",
@@ -1928,10 +1945,31 @@ RpcResult HandleCompleteBatch(uint32_t appId, const std::vector<PB::Field>& reqB
             promoteDone->store(true, std::memory_order_release);
         });
     // Cooperative wait: pumps BMainLoop via the guarded job-coroutine yield until the
-    // promote thread signals completion. Degrades to a plain spin off Steam.
-    CoopYield::PumpUntil([promoteDone]() {
-        return promoteDone->load(std::memory_order_acquire);
+    // promote thread signals completion. When no coroutine yield hook is installed
+    // (e.g. macOS), bound the blocking wait so a rate-limited cloud provider cannot
+    // stall Steam's IPC thread past the transport timeout.
+    const bool canYield = CoopYield::HasYieldHook();
+    constexpr auto kMaxNonYieldingPromoteWait = std::chrono::seconds(5);
+    const auto promoteDeadline = std::chrono::steady_clock::now() + kMaxNonYieldingPromoteWait;
+    bool timedOut = false;
+    CoopYield::PumpUntil([promoteDone, canYield, promoteDeadline, &timedOut]() {
+        if (promoteDone->load(std::memory_order_acquire)) return true;
+        if (!canYield && std::chrono::steady_clock::now() >= promoteDeadline) {
+            timedOut = true;
+            return true;
+        }
+        return false;
     });
+    if (timedOut) {
+        promoteThread.detach();
+        LOG("[NS] CompleteBatch app=%u: promote exceeded %llds without yield hook; "
+            "detaching background upload and leaving CN unchanged",
+            appId, (long long)kMaxNonYieldingPromoteWait.count());
+        PendingOpsJournal::RecordUploadBatchInterrupted(accountId, appId);
+        BatchTracker_Clear(accountId, appId, batch.batchId);
+        ClearBatchCanonicalTokens(accountId, appId);
+        return PB::Writer();
+    }
     promoteThread.join();
     auto promoteMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - tPromote).count();

@@ -228,6 +228,27 @@ HttpResp CloudProviderBase::ApiGet(const std::string& path) {
     return ApiRequest("GET", path, {}, {});
 }
 
+static std::atomic<bool> g_providerShuttingDown{false};
+
+void CloudProviderBase::BeginShutdown() {
+    g_providerShuttingDown.store(true, std::memory_order_release);
+}
+
+bool CloudProviderBase::IsShuttingDown() {
+    return g_providerShuttingDown.load(std::memory_order_acquire);
+}
+
+bool CloudProviderBase::SleepInterruptible(int delayMs) {
+    auto remaining = delayMs;
+    while (remaining > 0) {
+        if (IsShuttingDown()) return false;
+        int slice = remaining > 50 ? 50 : remaining;
+        std::this_thread::sleep_for(std::chrono::milliseconds(slice));
+        remaining -= slice;
+    }
+    return !IsShuttingDown();
+}
+
 HttpResp CloudProviderBase::ApiRequest(const char* method, const std::string& path,
                                         const std::string& body,
                                         const std::string& contentType) {
@@ -238,13 +259,14 @@ HttpResp CloudProviderBase::ApiRequest(const char* method, const std::string& pa
 
     HttpResp lastResp;
     for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
+        if (IsShuttingDown()) return lastResp;
         if (attempt > 0) {
             int baseMs = 1000 * (1 << (attempt - 1)); // 1s, 2s, 4s, 8s
             int jitter = std::uniform_int_distribution<int>(0, baseMs / 2)(rng);
             int delayMs = baseMs + jitter;
             LOG("%s Backoff %s %s: attempt %d, waiting %dms",
                 LogTag(), method, path.c_str(), attempt + 1, delayMs);
-            std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
+            if (!SleepInterruptible(delayMs)) return lastResp;
         }
         auto token = GetAccessToken();
         if (token.empty()) {
@@ -277,6 +299,7 @@ HttpResp CloudProviderBase::ApiRequest(const char* method, const std::string& pa
 // ── Init / Shutdown / IsAuthenticated ──────────────────────────────────────
 
 bool CloudProviderBase::InitSession(const std::string& tokenPath) {
+    g_providerShuttingDown.store(false, std::memory_order_release);
     m_tokenPath = tokenPath;
 
     m_tokenStore = CreateTokenStore();
@@ -307,6 +330,7 @@ bool CloudProviderBase::Init(const std::string& configPath) {
 }
 
 void CloudProviderBase::Shutdown() {
+    g_providerShuttingDown.store(true, std::memory_order_release);
     m_initialized = false;
     // Transport stays alive until unique_ptr destructor (after inflight drain).
     LOG("%s Shutdown", ProviderTag());

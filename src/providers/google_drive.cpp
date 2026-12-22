@@ -800,12 +800,13 @@ GoogleDriveProvider::UploadStatus GoogleDriveProvider::UploadOrUpdate(
     HttpResp r;
     static thread_local std::mt19937 rng{std::random_device{}()};
     for (int attempt = 0; attempt < 5; ++attempt) {
+        if (IsShuttingDown()) return UploadStatus::Error;
         if (attempt > 0) {
             int baseMs = 1000 * (1 << (attempt - 1)); // 1s, 2s, 4s, 8s
             int jitter = std::uniform_int_distribution<int>(0, baseMs / 2)(rng);
             int delayMs = baseMs + jitter;
             LOG("[GDrive] Upload backoff attempt %d, waiting %dms", attempt + 1, delayMs);
-            std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
+            if (!SleepInterruptible(delayMs)) return UploadStatus::Error;
             token = GetAccessToken();
             if (token.empty()) return UploadStatus::Error;
             uploadHdrs[0] = "Authorization: Bearer " + token;
@@ -867,8 +868,9 @@ GoogleDriveProvider::UploadStatus GoogleDriveProvider::ResumableUpload(
 
     HttpResp initResp;
     for (int attempt = 0; attempt < 3; ++attempt) {
+        if (IsShuttingDown()) return UploadStatus::Error;
         if (attempt > 0) {
-            std::this_thread::sleep_for(std::chrono::seconds(attempt));
+            if (!SleepInterruptible(attempt * 1000)) return UploadStatus::Error;
             token = GetAccessToken();
             if (token.empty()) return UploadStatus::Error;
             initHdrs[0] = "Authorization: Bearer " + token;
